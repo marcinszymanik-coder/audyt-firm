@@ -6,11 +6,37 @@ import pandas as pd
 import streamlit as st
 
 import audyt_firmy as af
+import audyt_b2b as b2b
 
 st.set_page_config(page_title="Audyt linków firm IRBJ", page_icon="🔗", layout="wide")
 
-ALLOWED_HOST = "budujemydom.pl"
 URL_RE = re.compile(r'https?://[^\s,;"\'<>]+')
+
+# ---------------------------------------------------------------- konfiguracja serwisów
+# Nowy serwis = nowy moduł (firm_base_url + audit_firm) i jeden wpis tutaj.
+SITES = {
+    "budujemydom.pl (IRBJ)": {
+        "host": "budujemydom.pl",
+        "base": af.firm_base_url,
+        "audit": af.audit_firm,
+        "placeholder": "https://budujemydom.pl/irbj/.../botament-hydroizolacje",
+        "prod_label": "Linki produktowe",
+        "art_label": "Linki w artykułach (porady + newsy)",
+        "desc": ("Sprawdza **linki produktowe** („Zobacz na stronie producenta”) oraz "
+                 "**linki zewnętrzne w artykułach** (porady i newsy) wskazanych firm."),
+    },
+    "budownictwob2b.pl": {
+        "host": "budownictwob2b.pl",
+        "base": b2b.firm_base_url,
+        "audit": b2b.audit_firm,
+        "placeholder": ("https://budownictwob2b.pl/dachy/producenci/"
+                        "pokrycia-dachowe/80692-blachy-pruszynski"),
+        "prod_label": "Strony produktów (linki zewnętrzne)",
+        "art_label": "Publikacje firmy (linki zewnętrzne)",
+        "desc": ("Sprawdza **link do strony firmy** z karty producenta oraz "
+                 "**linki zewnętrzne na stronach produktów i w publikacjach** firmy."),
+    },
+}
 
 
 # ---------------------------------------------------------------- logowanie Google
@@ -49,11 +75,11 @@ def require_login():
 
 # ---------------------------------------------------------------- pomocnicze
 
-def is_allowed_firm_url(url: str) -> bool:
+def is_allowed_firm_url(url: str, allowed_host: str) -> bool:
     p = urlparse(url)
     host = (p.hostname or "").lower()
     return p.scheme in ("http", "https") and (
-        host == ALLOWED_HOST or host.endswith("." + ALLOWED_HOST))
+        host == allowed_host or host.endswith("." + allowed_host))
 
 
 def bump_editor_version():
@@ -67,28 +93,32 @@ def main():
     require_login()
 
     st.title("🔗 Audyt linków firm (IRBJ)")
-    st.markdown(
-        "Sprawdza **linki produktowe** („Zobacz na stronie producenta”) oraz "
-        "**linki zewnętrzne w artykułach** (porady i newsy) wskazanych firm.")
+
+    # --- PRZEŁĄCZNIK SERWISU ---
+    site_name = st.radio("Serwis", list(SITES), horizontal=True, key="audit_site")
+    site = SITES[site_name]
+    st.markdown(site["desc"])
 
     urls_in = st.text_area(
         "Linki do zakładek firm (jeden pod drugim):",
-        placeholder="https://budujemydom.pl/irbj/.../botament-hydroizolacje",
-        height=120, key="audit_urls")
+        placeholder=site["placeholder"],
+        height=120,
+        key=f"audit_urls_{site['host']}")      # osobne pole na każdy serwis
 
     c1, c2 = st.columns(2)
-    inc_products = c1.checkbox("Linki produktowe", value=True, key="audit_inc_prod")
-    inc_articles = c2.checkbox("Linki w artykułach (porady + newsy)", value=True,
-                               key="audit_inc_art")
+    inc_products = c1.checkbox(site["prod_label"], value=True,
+                               key=f"audit_inc_prod_{site['host']}")
+    inc_articles = c2.checkbox(site["art_label"], value=True,
+                               key=f"audit_inc_art_{site['host']}")
 
     if st.button("Uruchom audyt", type="primary", key="btn_audit"):
         raw = list(dict.fromkeys(URL_RE.findall(urls_in)))
-        valid = list(dict.fromkeys(
-            af.firm_base_url(u) for u in raw if is_allowed_firm_url(u)))
-        rejected = [u for u in raw if not is_allowed_firm_url(u)]
+        ok = [u for u in raw if is_allowed_firm_url(u, site["host"])]
+        valid = list(dict.fromkeys(site["base"](u) for u in ok))
+        rejected = [u for u in raw if u not in ok]
 
         if rejected:
-            st.warning("Pominięto adresy spoza budujemydom.pl:\n\n" + "\n".join(rejected))
+            st.warning(f"Pominięto adresy spoza {site['host']}:\n\n" + "\n".join(rejected))
         if not valid:
             st.error("Podaj przynajmniej jeden poprawny link do firmy.")
         elif not (inc_products or inc_articles):
@@ -101,7 +131,7 @@ def main():
                 for i, firm in enumerate(valid, 1):
                     status.update(label=f"Firma {i}/{len(valid)}: {firm}")
                     try:
-                        for row in af.audit_firm(firm,
+                        for row in site["audit"](firm,
                                                  include_products=inc_products,
                                                  include_articles=inc_articles):
                             rows.append(row)
@@ -113,6 +143,7 @@ def main():
                 status.update(label=f"Gotowe. Wierszy: {len(rows)}", state="complete")
             live.empty()
             st.session_state["audit_rows"] = rows
+            st.session_state["audit_site_of_rows"] = site["host"]
             st.session_state["audit_checked"] = set()   # nowy audyt = czyste zaznaczenia
             bump_editor_version()
 
@@ -125,6 +156,7 @@ def main():
     version = st.session_state.setdefault("audit_chk_version", 0)
 
     st.subheader("Wyniki")
+    st.caption(f"Serwis: {st.session_state.get('audit_site_of_rows', '')}")
 
     counts = df["Status"].value_counts()
     m = st.columns(4)
@@ -170,8 +202,8 @@ def main():
         disabled=[c for c in columns if c != "Sprawdzone"],
         column_config={
             "Sprawdzone": st.column_config.CheckboxColumn("Sprawdzone"),
-            "URL": st.column_config.LinkColumn("URL (produkt / artykuł)"),
-            "Link": st.column_config.LinkColumn("Link w artykule"),
+            "URL": st.column_config.LinkColumn("URL (strona / produkt / artykuł)"),
+            "Link": st.column_config.LinkColumn("Link zewnętrzny"),
         },
     )
 
