@@ -78,7 +78,23 @@ SOCIAL_HOSTS = ('facebook.com', 'twitter.com', 'x.com', 'linkedin.com',
                 'pinterest.com', 'whatsapp.com', 'wa.me')
 # stałe elementy szablonu serwisu (nie są linkami z treści artykułu)
 IGNORED_LINK_PATTERNS = ('google.com/preferences/source',)
+# linki stałe w szablonach wszystkich serwisów (pomijane w audycie, cała domena)
+IGNORED_HOSTS = (
+    'budujemydom.pl',
+    'informatorbudownictwa.pl',
+    'czasnawnetrze.pl',
+    'zielonyogrodek.pl',
+    'avt.pl',            # obejmuje też sklep.avt.pl
+)
 
+
+def is_ignored_link(href):
+    """True dla linków stałych w szablonach serwisów (nie sprawdzamy ich)."""
+    if any(p in href for p in IGNORED_LINK_PATTERNS):
+        return True
+    host = normalize_host(urlparse(href).netloc)
+    return any(host == h or host.endswith('.' + h) for h in IGNORED_HOSTS)
+  
 # URL = adres produktu (dla produktów) lub adres artykułu (dla artykułów)
 FIELDNAMES = ['Firma_URL', 'Typ', 'URL', 'Link', 'Status', 'Opis']
 
@@ -591,7 +607,7 @@ def extract_article_external_links(content_area, page_url):
         host = normalize_host(urlparse(href).netloc)
         if any(host == h or host.endswith('.' + h) for h in SOCIAL_HOSTS):
             continue
-        if any(p in href for p in IGNORED_LINK_PATTERNS):
+        if is_ignored_link(href):
             continue
         if _in_skipped_block(a, content_area):
             continue
