@@ -37,7 +37,10 @@ SITES = {
                  "**linki zewnętrzne na stronach produktów i w publikacjach** firmy."),
     },
 }
-
+# domyślny serwis dla wybranych użytkowników (e-mail małymi literami -> klucz z SITES)
+DEFAULT_SITE_BY_EMAIL = {
+    "sebastian.malinowski@budujemydom.pl": "budownictwob2b.pl",
+}
 
 # ---------------------------------------------------------------- logowanie Google
 
@@ -91,6 +94,13 @@ def bump_editor_version():
 
 def main():
     require_login()
+
+    # domyślny serwis dla użytkownika (tylko przy pierwszym wejściu w sesji,
+    # potem decyduje ręczny wybór)
+    if "audit_site" not in st.session_state:
+        user_email = (st.user.get("email") or "").lower()
+        st.session_state["audit_site"] = DEFAULT_SITE_BY_EMAIL.get(
+            user_email, next(iter(SITES)))
 
     st.title("🔗 Audyt linków firm (IRBJ)")
 
