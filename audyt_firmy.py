@@ -220,6 +220,17 @@ def _homepage(scheme, netloc):
         _home_cache[key] = result
     return result
 
+LANG_PREFIX_RE = re.compile(r'^/[a-z]{2}([-_][a-z]{2})?$', re.I)   # np. /pl, /pl-pl, /en_gb
+
+
+def _is_home_redirect(f):
+    """True, jeśli adres końcowy f (urlparse) to strona główna domeny,
+    także z prefiksem językowym (np. /pl-pl)."""
+    path = f.path.rstrip('/')
+    if _is_root(path) or LANG_PREFIX_RE.match(path):
+        return True
+    home = _homepage(f.scheme, f.netloc)
+    return bool(home and home[1].rstrip('/') == path)
 
 def _soft_problem(url, code, final_url, body):
     """Wykrywa "miękkie 404": status 200, ale w rzeczywistości błąd lub strona główna.
@@ -227,7 +238,7 @@ def _soft_problem(url, code, final_url, body):
     o, f = urlparse(url), urlparse(final_url)
 
     # 1) przekierowanie głębokiego adresu na stronę główną
-    if not _is_root(o.path) and _is_root(f.path):
+    if not _is_root(o.path) and _is_home_redirect(f):
         return (HOME_FALLBACK_STATUS,
                 f'{code}, ale przekierowano na stronę główną ({final_url})')
     if not body:
