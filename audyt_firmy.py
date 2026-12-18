@@ -17,6 +17,8 @@ Użycie jako skrypt:
 
 Użycie jako moduł (Streamlit): audit_firm(url, include_products=..., include_articles=...)
 """
+import subprocess
+import os
 import argparse
 import csv
 import difflib
@@ -169,17 +171,33 @@ def _fetch_for_check(url):
         r.close()
 
 
-def _second_opinion(url):
-    """Drugi klient z odciskiem TLS Chrome (omija część blokad botów).
-    None = klient niedostępny lub błąd."""
-    if cffi_requests is None:
-        return None
+def _curl_fallback(url):
+    """Status HTTP z systemowego curl (nie zmienia zapisu %XX w adresie).
+    None, gdy curl się nie powiódł (np. pętla przekierowań, brak DNS)."""
     try:
-        r = cffi_requests.get(url, impersonate='chrome',
-                              timeout=LINK_TIMEOUT, allow_redirects=True)
-        return r.status_code
+        res = subprocess.run(
+            ['curl', '-sL', '-o', os.devnull, '--max-redirs', '8', '--max-time', '15',
+             '--proto', '=http,https', '--proto-redir', '=http,https',
+             '-A', USER_AGENT, '-w', '%{http_code}', url],
+            capture_output=True, text=True, timeout=20)
+        out = res.stdout.strip()
+        if res.returncode != 0:          # np. 47 = za dużo przekierowań
+            return None
+        return int(out) if out.isdigit() and out != '000' else None
     except Exception:
         return None
+
+
+def _second_opinion(url):
+    """Drugi klient: curl_cffi (odcisk TLS Chrome), a gdy zawiedzie - systemowy curl."""
+    if cffi_requests is not None:
+        try:
+            r = cffi_requests.get(url, impersonate='chrome',
+                                  timeout=LINK_TIMEOUT, allow_redirects=True)
+            return r.status_code
+        except Exception:
+            pass
+    return _curl_fallback(url)
 
 
 def _classify(code):
@@ -223,11 +241,16 @@ def _homepage(scheme, netloc):
 LANG_PREFIX_RE = re.compile(r'^/[a-z]{2}([-_][a-z]{2})?$', re.I)   # np. /pl, /pl-pl, /en_gb
 
 
+def _is_homeish(path):
+    """Ścieżka strony głównej: '/', '/index.html' albo sam prefiks językowy (/pl-pl, /pl_PL)."""
+    path = path.rstrip('/')
+    return _is_root(path) or bool(LANG_PREFIX_RE.match(path))
+
+
 def _is_home_redirect(f):
-    """True, jeśli adres końcowy f (urlparse) to strona główna domeny,
-    także z prefiksem językowym (np. /pl-pl)."""
+    """True, jeśli adres końcowy f (urlparse) to strona główna domeny."""
     path = f.path.rstrip('/')
-    if _is_root(path) or LANG_PREFIX_RE.match(path):
+    if _is_homeish(path):
         return True
     home = _homepage(f.scheme, f.netloc)
     return bool(home and home[1].rstrip('/') == path)
@@ -238,7 +261,8 @@ def _soft_problem(url, code, final_url, body):
     o, f = urlparse(url), urlparse(final_url)
 
     # 1) przekierowanie głębokiego adresu na stronę główną
-    if not _is_root(o.path) and _is_home_redirect(f):
+    if (clean_url(url) != clean_url(final_url)
+            and not _is_homeish(o.path) and _is_home_redirect(f)):
         return (HOME_FALLBACK_STATUS,
                 f'{code}, ale przekierowano na stronę główną ({final_url})')
     if not body:
@@ -295,7 +319,8 @@ def check_external_link(url):
                 result = (_classify(final), str(final))
             else:
                 # timeout i błąd certyfikatu SSL nie oznaczają martwego linku
-                is_timeout = err in ('Timeout', 'ReadTimeout', 'ConnectTimeout', 'SSLError')
+                is_timeout = err in ('Timeout', 'ReadTimeout', 'ConnectTimeout', 'SSLError',
+                     'TooManyRedirects')
                 result = ('NIEPEWNE' if is_timeout else 'BLAD', err)
 
     with _cache_lock:
